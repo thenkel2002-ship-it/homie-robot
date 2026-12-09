@@ -1,0 +1,7 @@
+__pycache__/
+runs/
+runs_sim/
+*.pem
+*.blend1
+anthropic_key.txt
+people.json

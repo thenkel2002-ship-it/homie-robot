@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Homie 3D viewer</title>
+<style>
+  :root { --bg:#0f1114; --panel:rgba(20,22,26,.92); --ink:#eef0f3; --mute:#9aa3ad; --acc:#19c3d6; --chip:#2a2e35; --warn:#ff8a3d; }
+  @media (prefers-color-scheme: light) { :root { --bg:#e9ebee; --panel:rgba(255,255,255,.94); --ink:#15181c; --mute:#5d6670; --chip:#e3e6ea; } }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--ink); font:14px/1.35 system-ui, -apple-system, Segoe UI, sans-serif; }
+  canvas#c { position:fixed; inset:0; width:100%; height:100%; touch-action:none; display:block; }
+  #top { position:fixed; left:12px; top:10px; right:12px; pointer-events:none; }
+  #top h1 { margin:0; font-size:17px; } #top p { margin:2px 0 0; color:var(--mute); font-size:12px; max-width:420px; }
+  #load { position:fixed; inset:0; display:grid; place-items:center; font-size:15px; color:var(--mute); pointer-events:none; }
+  #sheet { position:fixed; left:0; right:0; bottom:0; background:var(--panel); backdrop-filter:blur(8px); border-top:1px solid rgba(128,128,128,.25); }
+  #tabs { display:flex; overflow-x:auto; gap:2px; padding:6px 8px 0; scrollbar-width:none; }
+  #tabs button { flex:0 0 auto; border:0; background:none; color:var(--mute); font:600 13px system-ui; padding:8px 12px; border-bottom:2px solid transparent; }
+  #tabs button.on { color:var(--ink); border-bottom-color:var(--acc); }
+  #pane { max-height:34vh; overflow-y:auto; padding:8px 10px calc(10px + env(safe-area-inset-bottom)); }
+  .row { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 8px; align-items:center; }
+  .row h4 { width:100%; margin:4px 0 0; font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--mute); }
+  .b { border:0; border-radius:999px; padding:8px 13px; background:var(--chip); color:var(--ink); font:500 13px system-ui; }
+  .b.on { background:var(--acc); color:#001014; }
+  .b.big { font-size:18px; width:52px; height:44px; padding:0; }
+  .sl { display:grid; grid-template-columns:110px 1fr 52px; align-items:center; gap:8px; width:100%; font-size:13px; }
+  .sl input { width:100%; accent-color:var(--acc); } .sl span:last-child { text-align:right; color:var(--mute); font-variant-numeric:tabular-nums; }
+  .note { color:var(--mute); font-size:12px; width:100%; margin:0; }
+  #card { position:fixed; right:10px; top:58px; width:min(330px, calc(100% - 20px)); background:var(--panel); border-radius:12px; padding:10px 12px; display:none;
+          box-shadow:0 6px 24px rgba(0,0,0,.3); }
+  #card h3 { margin:0 26px 4px 0; font-size:15px; } #card p { margin:0; font-size:13px; } #card .x { position:absolute; right:6px; top:4px; border:0; background:none; color:var(--mute); font-size:20px; }
+  #pip { position:fixed; right:10px; top:58px; border:2px solid var(--acc); border-radius:6px; display:none; pointer-events:none; }
+  #pip b { position:absolute; left:4px; top:2px; font-size:11px; color:#fff; text-shadow:0 1px 2px #000; }
+  #toast { position:fixed; left:50%; transform:translateX(-50%); top:64px; background:rgba(0,0,0,.78); color:#fff; padding:7px 12px; border-radius:8px; font-size:13px;
+           opacity:0; transition:opacity .25s; pointer-events:none; max-width:90%; text-align:center; }
+  .lbl { position:fixed; font:600 11px system-ui; color:#fff; background:rgba(0,0,0,.6); padding:2px 6px; border-radius:6px; pointer-events:none; transform:translate(-50%,-100%); white-space:nowrap; }
+  #readout { position:fixed; left:12px; top:62px; font-size:11px; color:var(--mute); pointer-events:none; white-space:pre; font-variant-numeric:tabular-nums; text-shadow:0 0 4px var(--bg); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="top"><h1>Homie, real size, in the den</h1><p>Drag to spin, pinch or scroll to zoom, two fingers to move. Tap any part to see what it is.</p></div>
+<div id="readout"></div>
+<div id="load">Loading Homie…</div>
+<div id="card"><button class="x" onclick="card.style.display='none'">×</button><h3></h3><p></p></div>
+<div id="pip"><b>What Homie's camera sees</b></div>
+<div id="toast"></div>
+<div id="sheet"><div id="tabs"></div><div id="pane"></div></div>
+<!--DATA-->
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/environments/RoomEnvironment.js"></script>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const card = $("#card"), load = $("#load"), toastEl = $("#toast"), pipEl = $("#pip"), readout = $("#readout");
+const V3 = THREE.Vector3, D = THREE.MathUtils.degToRad;
+const IN = 0.0254;
+const inch = m => (m / IN).toFixed(0) + " in";
+
+// ------------------------------------------------------------------ renderer + scene
+const canvas = $("#c");
+const R = new THREE.WebGLRenderer({ canvas, antialias: true });
+R.setPixelRatio(Math.min(devicePixelRatio, 2));
+R.outputEncoding = THREE.sRGBEncoding;
+R.toneMapping = THREE.ACESFilmicToneMapping;
+R.toneMappingExposure = 1.0;
+R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene();
+const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+scene.background = new THREE.Color(dark ? 0x15181c : 0xdfe3e7);
+const pmrem = new THREE.PMREMGenerator(R);
+scene.environment = pmrem.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
+
+const cam = new THREE.PerspectiveCamera(40, 1, 0.03, 60);
+cam.position.set(1.6, 1.5, 2.7);
+const controls = new THREE.OrbitControls(cam, canvas);
+controls.target.set(0, 0.62, 0); controls.enableDamping = true; controls.maxDistance = 9; controls.minDistance = 0.25;
+controls.maxPolarAngle = Math.PI * 0.495;
+
+const hemi = new THREE.HemisphereLight(0xffffff, 0x5a4a3a, 0.25); scene.add(hemi);
+const key = new THREE.DirectionalLight(0xfff4e6, 1.15);
+key.position.set(1.2, 3.2, 1.8); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
+Object.assign(key.shadow.camera, { left: -1.5, right: 1.5, top: 1.5, bottom: -1.5, near: 0.5, far: 8 });
+scene.add(key); scene.add(key.target);
+const shadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.ShadowMaterial({ opacity: 0.35 }));
+shadowCatcher.rotation.x = -Math.PI / 2; shadowCatcher.position.y = 0.002; shadowCatcher.receiveShadow = true; scene.add(shadowCatcher);
+const studioFloor = new THREE.Mesh(new THREE.CircleGeometry(3, 64), new THREE.MeshStandardMaterial({ color: dark ? 0x2a2e34 : 0xcfd4d9, roughness: 0.9 }));
+studioFloor.rotation.x = -Math.PI / 2; studioFloor.receiveShadow = true; studioFloor.visible = false; scene.add(studioFloor);
+
+// eye camera (Pi Camera Module 3: about 66 deg wide, 41 deg tall)
+const eyeCam = new THREE.PerspectiveCamera(41, 16 / 9, 0.03, 30);
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  R.setSize(w, h, false); cam.aspect = w / h; cam.fov = w < h ? 58 : 40; cam.updateProjectionMatrix();
+  const pw = Math.min(w * 0.42, 320); pipEl.style.width = pw + "px"; pipEl.style.height = (pw * 9 / 16) + "px";
+}
+addEventListener("resize", resize); resize();
+
+function toast(t, ms = 2600) { toastEl.textContent = t; toastEl.style.opacity = 1; clearTimeout(toast.t); toast.t = setTimeout(() => toastEl.style.opacity = 0, ms); }
+
+// ------------------------------------------------------------------ load the embedded models (no network fetch)
+const b2ab = id => { const b = atob(document.getElementById(id).textContent.trim()); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; };
+const loader = new THREE.GLTFLoader();
+const parse = id => new Promise((ok, bad) => loader.parse(b2ab(id), "", g => ok(g.scene), bad));
+
+let homie, people, den, N = {};
+const S = {   // joint state in degrees (current + target)
+  cur: { shL: 0, elL: 8, shR: 0, elR: 8, head: 0 }, tgt: { shL: 0, elL: 8, shR: 0, elR: 8, head: 0 },
+  servoSpeed: 250, driveSpeed: 0.2, pose: { x: 0, z: 0, yaw: 0 }, wheel: { L: 0, R: 0 },
+};
+const LIMITS = { shL: [-45, 170], shR: [-45, 170], elL: [0, 135], elR: [0, 135], head: [-80, 80] };
+
+Promise.all([parse("homieData"), parse("peopleData"), parse("denData")]).then(([h, p, d]) => {
+  homie = h; people = p; den = d;
+  scene.add(homie, people, den);
+  homie.traverse(o => { if (o.name) N[o.name] = o; });
+  setupHomie(); setupPeople(); setupDen(); setupFx(); setHeight(48); buildUI();
+  load.remove();
+  toast("Tap a tab at the bottom to try his functions");
+}).catch(e => { load.textContent = "Couldn't load the 3D models: " + (e && e.message || e); console.error(e); });
+
+// ------------------------------------------------------------------ materials ("reality" look)
+const SHELLS = /^(shell_|roomba_bumper|roomba_top_trim|ring_seam|fan_grille|rear_service_hatch|chest_speaker_grille|top_vents|standoff_)/;
+let faceMat, chestMat, earMat, shellMats = [];
+function setupHomie() {
+  const white = new THREE.MeshPhysicalMaterial({ color: 0xeceef0, roughness: 0.34, clearcoat: 0.55, clearcoatRoughness: 0.3 });
+  faceMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0x18d6ea, emissiveIntensity: 2.2, toneMapped: false });
+  chestMat = faceMat.clone(); earMat = faceMat.clone();
+  homie.traverse(o => {
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true;
+    const nm = o.name, mname = o.material.name;
+    if (mname === "shell_white") o.material = white;
+    if (/^(eye_|mouth)/.test(nm)) o.material = faceMat;
+    else if (nm === "chest_light") o.material = chestMat;
+    else if (/^ear_ring/.test(nm)) o.material = earMat;
+    else if (/^cliff_sensor/.test(nm)) o.material = new THREE.MeshStandardMaterial({ color: 0x223344 });
+    if (SHELLS.test(nm)) { o.material = o.material.clone(); o.material.userData.base = o.material.opacity; shellMats.push(o.material); o.userData.shell = true; }
+    if (/^int_/.test(nm)) o.userData.internal = true;
+  });
+  N.int_extra_battery_optional.visible = false;
+  for (const k of ["eye_L", "eye_R", "mouth"]) N[k].userData.rest = { p: N[k].position.clone(), s: N[k].scale.clone() };
+  homie.add(eyeCam);
+}
+
+// people with height tags
+const tags = [];
+function setupPeople() {
+  people.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.material = new THREE.MeshStandardMaterial({ color: o.material.name === 'person_warm' ? 0x3b2a20 : 0x232a35, roughness: 0.8 }); } });
+  tags.push({ obj: people.getObjectByName("person_5ft10"), y: 70 * IN + 0.06, text: "5'10\"" });
+  tags.push({ obj: people.getObjectByName("person_5ft7"), y: 67 * IN + 0.06, text: "5'7\"" });
+  tags.push({ obj: null, y: 48 * IN + 0.08, text: "Homie 4'0\"", follow: true });
+  for (const t of tags) { t.el = document.createElement("div"); t.el.className = "lbl"; t.el.textContent = t.text; document.body.appendChild(t.el); }
+}
+
+// den: the scan textures already contain the room's lighting, so draw them unlit
+let fixtures = [], tvScreen, tvCanvas, tvCtx, tvTex;
+const FURN = { armoire: "Armoire", coffee_table: "Coffee table (about 21 in high)", mini_fridge: "Mini fridge", sectional_east: "Sectional",
+  sectional_north: "Sectional", sectional_south: "Sectional", tv_stand: "TV stand", hvac_register: "Heat/AC vent" };
+function setupDen() {
+  den.traverse(o => {
+    if (!o.isMesh) return;
+    if (/^light__/.test(o.name)) { o.material = new THREE.MeshBasicMaterial({ color: 0xfff3dc, toneMapped: false }); fixtures.push(o); return; }
+    const m = o.material; o.material = new THREE.MeshBasicMaterial({ map: m.map || null, color: m.map ? 0xffffff : m.color, side: THREE.FrontSide });
+    o.receiveShadow = false;
+  });
+  tvCanvas = document.createElement("canvas"); tvCanvas.width = 256; tvCanvas.height = 144; tvCtx = tvCanvas.getContext("2d");
+  tvTex = new THREE.CanvasTexture(tvCanvas); tvTex.encoding = THREE.sRGBEncoding;
+  tvScreen = new THREE.Mesh(new THREE.PlaneGeometry(1.22, 0.69), new THREE.MeshBasicMaterial({ map: tvTex, toneMapped: false }));
+  tvScreen.position.set(0.145, 1.1, -2.0); tvScreen.visible = false; tvScreen.name = "tv_screen"; scene.add(tvScreen);
+}
+
+// ------------------------------------------------------------------ sensor / effect visuals
+const FX = {};
+function beam(len, fovDeg, color, opacity = 0.18) {
+  const g = new THREE.ConeGeometry(len * Math.tan(D(fovDeg / 2)), len, 32, 1, true);
+  g.translate(0, -len / 2, 0); g.rotateX(-Math.PI / 2);
+  const m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+  return new THREE.Mesh(g, m);
+}
+function aim(mesh, dir) { mesh.quaternion.setFromUnitVectors(new V3(0, 0, 1), dir.clone().normalize()); return mesh; }
+function group(name, parent) { const g = new THREE.Group(); g.name = name; g.visible = false; parent.add(g); return g; }
+function ringMesh(r, color, vertical) {
+  const m = new THREE.Mesh(new THREE.RingGeometry(r * 0.92, r, 48), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
+  if (!vertical) m.rotation.x = -Math.PI / 2;
+  return m;
+}
+function setupFx() {
+  const wp = n => { const v = new V3(); N[n].getWorldPosition(v); return homie.worldToLocal(v); };
+  // floor lasers: angled down and forward to the floor ahead of the bumper
+  FX.floor = group("fx_floor", homie);
+  for (const s of ["L", "R"]) {
+    const p = wp("floor_laser_" + s), dir = new V3(0, -1, 0.75), len = p.y / Math.cos(Math.atan(0.75));
+    const b = aim(beam(len, 27, 0xff3344, 0.28), dir); b.position.copy(p); FX.floor.add(b);
+    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.012, 16), new THREE.MeshBasicMaterial({ color: 0xff3344, toneMapped: false }));
+    dot.rotation.x = -Math.PI / 2; dot.position.set(p.x, 0.004, p.z + p.y * 0.75); FX.floor.add(dot);
+  }
+  // chest lasers: look ahead at torso height for table edges
+  FX.chest = group("fx_chest", homie);
+  for (const s of ["L", "R"]) { const p = wp("chest_laser_" + s); const b = aim(beam(1.3, 27, 0xff9a2e, 0.14), new V3(0, -0.05, 1)); b.position.copy(p); b.userData.node = "chest_laser_" + s; FX.chest.add(b); }
+  // camera field of view (pyramid) attached to the head so it turns with it
+  FX.cam = group("fx_cam", N.head_pan);
+  { const L = 1.6, hw = L * Math.tan(D(33)), hh = L * Math.tan(D(20.5));
+    const g = new THREE.BufferGeometry(); const v = [0, 0, 0, -hw, -hh, L, hw, -hh, L, hw, hh, L, -hw, hh, L];
+    g.setAttribute("position", new THREE.Float32BufferAttribute(v, 3)); g.setIndex([0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1]); g.computeVertexNormals();
+    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x40e0ff, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
+    const e = new THREE.LineSegments(new THREE.EdgesGeometry(g), new THREE.LineBasicMaterial({ color: 0x40e0ff, transparent: true, opacity: 0.6 }));
+    const c = N.camera.position.clone(); m.position.copy(c); e.position.copy(c); FX.cam.add(m, e); }
+  eyeCam.position.copy(new V3().copy(N.camera.position)); N.head_pan.add(eyeCam); eyeCam.rotation.set(0, Math.PI, 0);
+  // mic: rings rising from the top of the head
+  FX.mic = group("fx_mic", N.head_pan); FX.micRings = [];
+  for (let i = 0; i < 3; i++) { const r = ringMesh(0.05, 0x7cf29a, false); r.position.copy(N.mic_array.position); r.position.y += 0.01; FX.mic.add(r); FX.micRings.push(r); }
+  // speaker: rings leaving the chest grille
+  FX.spk = group("fx_spk", homie); FX.spkRings = []; FX.spkBase = wp("chest_speaker_grille");
+  for (let i = 0; i < 3; i++) { const r = ringMesh(0.06, 0xffd24a, true); r.position.copy(wp("chest_speaker_grille")); r.position.z += 0.01; FX.spk.add(r); FX.spkRings.push(r); }
+  // Roomba's own sensors: 4 cliff beams down, 6 IR "light bumper" beams forward, IR receiver all round
+  FX.roomba = group("fx_roomba", homie);
+  for (let i = 0; i < 4; i++) { const p = wp("cliff_sensor_" + i); const b = aim(beam(0.06, 20, 0x9a6bff, 0.45), new V3(0, -1, 0)); b.position.set(p.x, 0.05, p.z); FX.roomba.add(b); }
+  for (let i = 0; i < 6; i++) { const a = D(-62 + i * 24.8); const b = aim(beam(0.15, 14, 0xc04bff, 0.25), new V3(Math.sin(a), 0, Math.cos(a)));
+    b.position.set(0.172 * Math.sin(a), 0.06, 0.172 * Math.cos(a)); FX.roomba.add(b); }
+  { const r = ringMesh(0.35, 0xc04bff, false); r.position.copy(wp("ir_receiver_puck")); r.position.y += 0.01; FX.roomba.add(r); FX.irRing = r; }
+  // cooling: particles in at the fan (back, low), up the cone, out the torso top vents
+  FX.air = group("fx_air", homie);
+  const path = airPath(y => y);
+  const n = 90, pos = new Float32Array(n * 3), col = new Float32Array(n * 3);
+  const pg = new THREE.BufferGeometry(); pg.setAttribute("position", new THREE.BufferAttribute(pos, 3)); pg.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  const pts = new THREE.Points(pg, new THREE.PointsMaterial({ size: 0.018, vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false }));
+  pts.renderOrder = 5; FX.air.add(pts); FX.airPath = path; FX.airPts = pg; FX.airSeed = Array.from({ length: n }, () => [Math.random(), (Math.random() - 0.5) * 0.04, (Math.random() - 0.5) * 0.04]);
+  // balance point (centre of gravity target: 1 in forward of the wheel axle, about 14 in up)
+  FX.cg = group("fx_cg", homie); FX.wp = wp;
+  { const s = new THREE.Mesh(new THREE.SphereGeometry(0.018, 20, 12), new THREE.MeshBasicMaterial({ color: 0xffd400, toneMapped: false, depthTest: false }));
+    s.position.set(0, 14 * IN, 1 * IN); s.renderOrder = 9;
+    const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(0, 14 * IN, IN), new V3(0, 0.003, IN)]), new THREE.LineDashedMaterial({ color: 0xffd400, dashSize: 0.02, gapSize: 0.012, depthTest: false }));
+    l.computeLineDistances(); l.renderOrder = 9;
+    const ax = new THREE.Mesh(new THREE.BoxGeometry(0.234, 0.004, 0.004), new THREE.MeshBasicMaterial({ color: 0x33ff88, toneMapped: false, depthTest: false })); ax.position.set(0, 0.036, 0); ax.renderOrder = 9;
+    const cs = new THREE.Mesh(new THREE.SphereGeometry(0.01, 12, 8), new THREE.MeshBasicMaterial({ color: 0x33ff88, toneMapped: false, depthTest: false })); cs.position.set(0, 0.012, 0.14); cs.renderOrder = 9;
+    FX.cg.add(s, l, ax, cs); FX.cgDot = s; FX.cgLine = l; }
+  // Home Assistant link (shown while he controls lights / TV)
+  FX.link = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(), new V3()]), new THREE.LineDashedMaterial({ color: 0x19c3d6, dashSize: 0.05, gapSize: 0.03, toneMapped: false }));
+  FX.link.visible = false; scene.add(FX.link);
+}
+
+// ------------------------------------------------------------------ height (36 to 48 in)
+// Shorter Homie: the torso/arms/head shrink a little (to 85% at 3 ft) and the cone gets shorter to make up the rest.
+const AIR_PTS = [[0, 0.18, -0.36], [0, 0.18, -0.12], [0, 0.3, 0.0], [0, 0.6, 0.0], [0.02, 0.85, 0.0], [0, 0.96, -0.02], [0, 1.25, -0.05]];
+function airPath(mapY) { return new THREE.CatmullRomCurve3(AIR_PTS.map(([x, y, z]) => new V3(x, mapY(y), z))); }
+// weight plan (kg, height in inches at the 4 ft size): Roomba, plate, low electronics, cone shell, torso shell, torso electronics, arms+servos, head
+const WEIGHTS = [[3.8, 1.5], [0.45, 4.3], [0.45, 7], [0.35, 13], [0.45, 30], [0.3, 30], [0.55, 33], [0.55, 43]];
+const RIM_IN = 6.9;   // he rocks onto the Roomba's rim (6.9 in from centre) before going over
+let REST = null, heightIn = 48, hstats = {};
+const ftin = h => `${Math.floor(h / 12)}'${Math.round(h % 12)}"`;
+function setHeight(H) {
+  heightIn = H;
+  const root = N.homie;
+  if (!REST) { REST = new Map(); root.children.forEach(c => REST.set(c, { p: c.position.clone(), s: c.scale.clone() })); }
+  const sU = 0.85 + (H - 36) / 12 * 0.15, coneTop = H * IN - 0.629 * sU, fc = (coneTop - 0.115) / 0.475, OZ = 0.0254;
+  const mapY = y => y <= 0.115 ? y : y <= 0.59 ? 0.115 + fc * (y - 0.115) : coneTop + sU * (y - 0.59);
+  root.children.forEach(c => {
+    const r = REST.get(c); if (!r) return; c.position.copy(r.p); c.scale.copy(r.s);
+    const n = c.name;
+    if (/^(shell_cone|ring_seam|int_wire_trunk)/.test(n)) { c.position.y = mapY(r.p.y); c.scale.y = r.s.y * fc; }
+    else if (/^(fan_grille|rear_service_hatch|int_fan_92mm|int_kill_switch|int_fused_tap|int_buck|int_extra_battery|int_shelf_ring)/.test(n)) c.position.y = mapY(r.p.y);
+    else if (r.p.y >= 0.585) { c.position.set(r.p.x * sU, mapY(r.p.y), OZ + sU * (r.p.z - OZ)); c.scale.copy(r.s).multiplyScalar(sU); }
+  });
+  homie.updateMatrixWorld(true);
+  // effects that hang off the moved parts
+  FX.chest.children.forEach(b => b.position.copy(FX.wp(b.userData.node)));
+  FX.spkBase = FX.wp("chest_speaker_grille");
+  FX.airPath = airPath(mapY);
+  // balance point + how hard a sideways shove at the head has to be to tip him
+  const m = WEIGHTS.reduce((a, w) => a + w[0], 0), cg = WEIGHTS.reduce((a, [kg, y]) => a + kg * mapY(y * IN), 0) / m;
+  hstats = { cg: cg / IN, push: m * 2.2046 * RIM_IN / H, lb: m * 2.2046, torso: 11.8 * sU, head: 10.6 * sU, cone: (coneTop / IN) };
+  FX.cgDot.position.y = cg; FX.cgLine.geometry.setFromPoints([new V3(0, cg, IN), new V3(0, 0.003, IN)]); FX.cgLine.computeLineDistances();
+  tags[2].y = H * IN + 0.08; tags[2].el.textContent = "Homie " + ftin(H);
+  const el = document.getElementById("hstats"); if (el) el.textContent = heightText();
+}
+function heightText() {
+  return `${ftin(heightIn)} tall: balance point about ${hstats.cg.toFixed(1)} in up; a sideways shove of about ${hstats.push.toFixed(1)} lb at his head tips him ` +
+    `(total about ${hstats.lb.toFixed(0)} lb). Torso ${hstats.torso.toFixed(1)} in wide, head ${hstats.head.toFixed(1)} in wide, cone ends ${hstats.cone.toFixed(0)} in up. Estimates from the weight plan, not measured.`;
+}
+
+// ------------------------------------------------------------------ face
+const FACES = {
+  idle:      { e: [1, 1, 0, 0, 0], e2: [1, 1, 0, 0, 0], m: [1, 1, 0], c: 0x18d6ea },
+  happy:     { e: [1.1, 0.45, 0, 0.006, 0], e2: [1.1, 0.45, 0, 0.006, 0], m: [1.5, 1.4, 0], c: 0x3cf0a0 },
+  sarcastic: { e: [1, 0.35, -0.12, 0, 0], e2: [1, 1.05, 0, 0.004, 0], m: [0.9, 1, 0.18], c: 0x18d6ea },
+  angry:     { e: [1, 0.7, 0.4, -0.004, 0], e2: [1, 0.7, -0.4, -0.004, 0], m: [0.8, 1, 0], c: 0xff4a2e },
+  sleepy:    { e: [1.1, 0.15, 0, -0.008, 0], e2: [1.1, 0.15, 0, -0.008, 0], m: [0.6, 1, 0], c: 0x2a6f9a },
+  thinking:  { e: [0.9, 0.9, 0, 0.012, 0.012], e2: [0.9, 0.9, 0, 0.012, 0.012], m: [0.5, 1, 0.1], c: 0xb18cff },
+  surprised: { e: [1.3, 1.3, 0, 0.004, 0], e2: [1.3, 1.3, 0, 0.004, 0], m: [0.45, 3.2, 0], c: 0xffe14a },
+};
+let face = "idle", talking = 0, blinkAt = 2, faceCol = new THREE.Color(0x18d6ea);
+function setFace(f) { face = f; }
+function updateFace(t, dt) {
+  const F = FACES[face];
+  const blink = (t > blinkAt && t < blinkAt + 0.13) ? 0.08 : 1; if (t > blinkAt + 0.13) blinkAt = t + 2.5 + Math.random() * 3;
+  [["eye_L", F.e], ["eye_R", F.e2]].forEach(([n, a]) => {
+    const o = N[n], r = o.userData.rest, k = Math.min(1, dt * 12);
+    o.scale.x += (r.s.x * a[0] - o.scale.x) * k; o.scale.y += (r.s.y * a[1] * (face === "sleepy" ? 1 : blink) - o.scale.y) * k;
+    o.rotation.z += (a[2] - o.rotation.z) * k;
+    o.position.y += (r.p.y + a[3] - o.position.y) * k; o.position.x += (r.p.x + a[4] - o.position.x) * k;
+  });
+  const m = N.mouth, mr = m.userData.rest, k = Math.min(1, dt * 14);
+  const open = talking > 0 ? 1 + 3.5 * Math.abs(Math.sin(t * 17) * Math.sin(t * 7.3)) : F.m[1];
+  m.scale.x += (mr.s.x * F.m[0] - m.scale.x) * k; m.scale.y += (mr.s.y * open - m.scale.y) * k; m.rotation.z += (F.m[2] - m.rotation.z) * k;
+  faceCol.lerp(new THREE.Color(F.c), Math.min(1, dt * 6)); faceMat.emissive.copy(faceCol);
+  chestMat.emissive.copy(faceCol); chestMat.emissiveIntensity = talking > 0 ? 1.5 + 1.5 * Math.abs(Math.sin(t * 9)) : (face === "sleepy" ? 0.4 : 2);
+  earMat.emissive.copy(faceCol); earMat.emissiveIntensity = talking > 0 ? 1 + 2 * Math.abs(Math.sin(t * 6)) : 1.6;
+}
+
+// ------------------------------------------------------------------ speech (browser voice, stands in for Kokoro/Piper)
+const LINES = [
+  "Oh good, another human. I was running low on disappointment.",
+  "I'm four feet of pure confidence riding a vacuum. Show some respect.",
+  "Thomas built me. I've decided to forgive him.",
+  "I could check the weather for you, or you could try a window.",
+  "Yes, I'm watching the floor. Somebody has to.",
+  "Lights, TV, sarcasm. I do it all, and I never ask for a raise.",
+];
+function say(text, f = "talking") {
+  setFace(f === "talking" ? "idle" : f); talking = Math.max(talking, 1.2 + text.length * 0.055);
+  FX.spk.visible = true; toast("“" + text + "”", 1500 + text.length * 55);
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.rate = 1.03; u.pitch = 0.75; speechSynthesis.speak(u); } catch (e) {}
+}
+
+// ------------------------------------------------------------------ arms + head (servo-speed limited)
+function setTargets(o) { for (const k in o) { const [a, b] = LIMITS[k]; S.tgt[k] = Math.max(a, Math.min(b, o[k])); } syncSliders(); }
+let seq = null;
+function play(steps, loop = 0) { if (S.driving) { toast("Gestures only while stopped (safety rule)"); return; } seq = { steps, i: 0, t: 0, loop }; }
+const GESTURES = {
+  rest:  [[0, { shL: 0, elL: 8, shR: 0, elR: 8, head: 0 }]],
+  wave:  [[0, { shR: 150, elR: 25, head: 10 }], [0.7, { elR: 70 }], [1.1, { elR: 25 }], [1.5, { elR: 70 }], [1.9, { elR: 25 }], [2.3, { elR: 70 }], [2.7, { elR: 25 }], [3.3, { shR: 0, elR: 8, head: 0 }]],
+  point: [[0, { shR: 90, elR: 0, head: -12 }], [2.6, { shR: 0, elR: 8, head: 0 }]],
+  shrug: [[0, { shL: 15, elL: 100, shR: 15, elR: 100, head: 0 }], [0.6, { head: 12 }], [1.0, { head: -12 }], [1.6, { head: 0 }], [2.4, { shL: 0, elL: 8, shR: 0, elR: 8 }]],
+  hug:   [[0, { shL: 80, elL: 45, shR: 80, elR: 45 }], [2.5, { shL: 0, elL: 8, shR: 0, elR: 8 }]],
+  cheer: [[0, { shL: 170, elL: 10, shR: 170, elR: 10 }], [0.5, { elL: 50, elR: 50 }], [0.8, { elL: 10, elR: 10 }], [1.1, { elL: 50, elR: 50 }], [1.4, { elL: 10, elR: 10 }], [2.2, { shL: 0, elL: 8, shR: 0, elR: 8 }]],
+  look:  [[0, { head: 70 }], [1.2, { head: -70 }], [2.6, { head: 0 }]],
+  talk:  [[0, { shL: 25, elL: 60, shR: 10, elR: 30 }], [0.5, { shL: 10, elL: 35, shR: 30, elR: 70 }], [1.0, { shL: 30, elL: 75, shR: 12, elR: 30 }], [1.5, { shL: 12, elL: 40, shR: 28, elR: 65 }], [2.2, { shL: 0, elL: 8, shR: 0, elR: 8 }]],
+};
+function updateJoints(dt) {
+  if (seq) {
+    seq.t += dt;
+    while (seq.i < seq.steps.length && seq.t >= seq.steps[seq.i][0]) setTargets(seq.steps[seq.i++][1]);
+    if (seq.i >= seq.steps.length) seq = null;
+  }
+  const step = S.servoSpeed * dt;
+  for (const k in S.cur) { const d = S.tgt[k] - S.cur[k]; S.cur[k] += Math.max(-step, Math.min(step, d)); }
+  N.shoulder_L.rotation.x = -D(S.cur.shL); N.elbow_L.rotation.x = -D(S.cur.elL);
+  N.shoulder_R.rotation.x = -D(S.cur.shR); N.elbow_R.rotation.x = -D(S.cur.elR);
+  N.head_pan.rotation.y = D(S.cur.head);
+}
+
+// ------------------------------------------------------------------ driving (Roomba: 2 wheels 9.25 in apart, wheel 2.8 in)
+const WB = 0.235, WR = 0.036, ROBOT_R = 0.177;
+const OBST = [ // den furniture in Homie-centred coordinates (x, z ranges, metres) + the two people
+  [-2.23, -1.59, -0.79, 0.06, "the armoire"], [-2.22, -1.6, -0.02, 0.54, "the mini fridge"], [-0.94, 0.53, 1.37, 2.3, "the coffee table"],
+  [-1.17, 0.74, 2.33, 3.51, "the sectional"], [0.62, 1.87, 1.21, 3.62, "the sectional"], [-2.33, -1.03, 1.57, 3.55, "the sectional"],
+  [-0.7, 0.99, -2.04, -1.41, "the TV stand"]];
+const ROOM = [-2.25, 1.95, -2.04, 3.6];
+const PEOPLE = [[-0.95, -0.05, 0.24, "the 5'10\" person"], [0.62, 0.05, 0.23, "the 5'7\" person"]];
+function hit(x, z) {
+  if (den.visible) {
+    if (x - ROBOT_R < ROOM[0] || x + ROBOT_R > ROOM[1] || z - ROBOT_R < ROOM[2] || z + ROBOT_R > ROOM[3]) return "the wall";
+    for (const [x0, x1, z0, z1, n] of OBST) { const cx = Math.max(x0, Math.min(x1, x)), cz = Math.max(z0, Math.min(z1, z)); if (Math.hypot(x - cx, z - cz) < ROBOT_R) return n; }
+  }
+  if (people.visible) for (const [px, pz, r, n] of PEOPLE) if (Math.hypot(x - px, z - pz) < ROBOT_R + r) return n;
+  return null;
+}
+let drive = [];   // queue of {kind:'move'|'turn', left: metres or radians remaining, dir}
+function queue(...cmds) { if (seq) seq = null; drive.push(...cmds); }
+let bumpFlash = 0;
+function updateDrive(dt) {
+  S.driving = drive.length > 0;
+  if (!drive.length) return;
+  const c = drive[0], P = S.pose;
+  let dL = 0, dR = 0;
+  if (c.kind === "move") {
+    const s = Math.min(c.left, S.driveSpeed * dt), fx = Math.sin(P.yaw) * c.dir, fz = Math.cos(P.yaw) * c.dir;
+    const nx = P.x + fx * s, nz = P.z + fz * s, h = hit(nx, nz);
+    if (h) {
+      drive = [];
+      if (c.dir > 0) { bumpFlash = 1; toast("Bump! The front bumper hit " + h + " and he stopped."); }
+      else toast("Stopped before backing into " + h + ". The Roomba has no rear bumper, so the software must check behind him.");
+      return;
+    }
+    P.x = nx; P.z = nz; c.left -= s; dL = dR = s * c.dir;
+  } else {
+    const w = 2 * (S.driveSpeed * 0.5) / WB, a = Math.min(c.left, w * dt);
+    P.yaw += a * c.dir; c.left -= a; dL = -a * c.dir * WB / 2; dR = a * c.dir * WB / 2;
+  }
+  S.wheel.L += dL / WR; S.wheel.R += dR / WR;
+  if (c.left <= 1e-6) drive.shift();
+}
+function applyPose() {
+  homie.position.set(S.pose.x, 0, S.pose.z); homie.rotation.y = S.pose.yaw;
+  N.wheel_L.rotation.x = S.wheel.L; N.wheel_R.rotation.x = S.wheel.R;
+}
+
+// ------------------------------------------------------------------ home control (Home Assistant)
+let lightsOn = true, tvOn = false;
+function linkTo(p, ms = 1600) {
+  const a = new V3(); N.mic_array.getWorldPosition(a);
+  FX.link.geometry.setFromPoints([a, p]); FX.link.computeLineDistances(); FX.link.visible = true;
+  clearTimeout(linkTo.t); linkTo.t = setTimeout(() => FX.link.visible = false, ms);
+}
+function lookAt(p) { const l = homie.worldToLocal(p.clone()); setTargets({ head: Math.max(-80, Math.min(80, THREE.MathUtils.radToDeg(Math.atan2(l.x, l.z)))) }); }
+function setLights(on, viaHomie) {
+  lightsOn = on;
+  if (viaHomie) { const p = new V3(); fixtures[0].getWorldPosition(p); lookAt(p); linkTo(p); say(on ? "Lights on. You're welcome." : "Lights off. Try not to trip over me.", "sarcastic"); }
+  R.toneMappingExposure = on ? 1.0 : 0.32;
+  for (const f of fixtures) f.material.color.set(on ? 0xfff3dc : 0x3a3a3a);
+  syncButtons();
+}
+function setTV(on, viaHomie) {
+  tvOn = on; tvScreen.visible = on;
+  if (viaHomie) { lookAt(tvScreen.position.clone()); linkTo(tvScreen.position.clone()); say(on ? "TV's on. Pick something good for once." : "TV off. Go outside or something.", "sarcastic"); }
+  syncButtons();
+}
+function drawTV(t) {
+  const g = tvCtx, w = 256, h = 144, a = t * 0.3;
+  const gr = g.createLinearGradient(0, 0, w, h); gr.addColorStop(0, `hsl(${(a * 60) % 360},70%,45%)`); gr.addColorStop(1, `hsl(${(a * 60 + 120) % 360},70%,25%)`);
+  g.fillStyle = gr; g.fillRect(0, 0, w, h); g.fillStyle = "rgba(255,255,255,.85)"; g.font = "bold 20px system-ui"; g.fillText("HOMIE TV", 16, h - 18);
+  tvTex.needsUpdate = true;
+}
+
+// ------------------------------------------------------------------ views
+let follow = true, xray = false, pip = false, spin = false;
+function view(name) {
+  const t = new V3(S.pose.x, 0.62, S.pose.z), yaw = S.pose.yaw, rot = (x, z) => new V3(x * Math.cos(yaw) + z * Math.sin(yaw), 0, -x * Math.sin(yaw) + z * Math.cos(yaw));
+  const V = { front: [0, 0.9, 2.15], side: [1.85, 0.85, 1.0], back: [0, 0.95, -1.85], top: [0.01, 3.3, 0.25], face: [0.25, 1.15, 0.75],
+              eye: [1.1, 62 * IN, 1.4], room: [1.6, 1.5, 2.7], wide: [2.4, 3.6, 3.9] }[name];
+  const hy = heightIn * IN - 0.105; if (name === "face") V[1] = hy + 0.04;
+  const o = rot(V[0], V[2]);
+  flyTo(new V3(t.x + o.x, V[1], t.z + o.z), name === "face" ? new V3(t.x, hy, t.z) : t);
+}
+let fly = null;
+function flyTo(pos, tgt) { fly = { p0: cam.position.clone(), t0: controls.target.clone(), p1: pos, t1: tgt, k: 0 }; }
+
+// ------------------------------------------------------------------ UI
+const TABS = ["View", "Move", "Drive", "Face", "Senses", "Home", "Parts"];
+let tab = "View";
+const btns = {};
+function B(label, fn, id, cls = "") { const b = document.createElement("button"); b.className = "b " + cls; b.textContent = label; b.onclick = fn; if (id) btns[id] = b; return b; }
+function row(title, ...els) { const r = document.createElement("div"); r.className = "row"; if (title) { const h = document.createElement("h4"); h.textContent = title; r.appendChild(h); } els.forEach(e => r.appendChild(e)); return r; }
+function note(t) { const p = document.createElement("p"); p.className = "note"; p.textContent = t; return p; }
+const sliders = {};
+function slider(label, k, min, max, unit = "°") {
+  const d = document.createElement("label"); d.className = "sl";
+  d.innerHTML = `<span>${label}</span><input type="range" min="${min}" max="${max}" step="1"><span></span>`;
+  const inp = d.querySelector("input"), out = d.querySelector("span:last-child");
+  inp.value = S.tgt[k]; out.textContent = S.tgt[k] + unit;
+  inp.oninput = () => { seq = null; setTargets({ [k]: +inp.value }); };
+  sliders[k] = { inp, out, unit }; return d;
+}
+function syncSliders() { for (const k in sliders) { sliders[k].inp.value = S.tgt[k]; sliders[k].out.textContent = Math.round(S.tgt[k]) + sliders[k].unit; } }
+const toggles = {};
+function T(label, get, set) { const b = B(label, () => { set(!get()); syncButtons(); }); toggles[label] = { b, get }; return b; }
+function syncButtons() { for (const k in toggles) toggles[k].b.classList.toggle("on", !!toggles[k].get()); if (btns.lightsH) { btns.lightsH.textContent = lightsOn ? "Turn the lights off" : "Turn the lights on"; btns.tvH.textContent = tvOn ? "Turn the TV off" : "Turn the TV on"; } }
+function setXray(v) {
+  xray = v;
+  for (const m of shellMats) { m.transparent = v; m.opacity = v ? 0.13 : 1; m.depthWrite = !v; m.needsUpdate = true; }
+  N.int_extra_battery_optional.visible = v && showOpt;
+}
+let showOpt = false;
+
+function buildUI() {
+  const tabs = $("#tabs");
+  for (const t of TABS) tabs.appendChild(Object.assign(document.createElement("button"), { textContent: t, onclick: () => { tab = t; render(); } }));
+  render();
+}
+function render() {
+  [...$("#tabs").children].forEach(b => b.classList.toggle("on", b.textContent === tab));
+  const p = $("#pane"); p.innerHTML = ""; for (const k in sliders) delete sliders[k]; for (const k in toggles) delete toggles[k];
+  if (tab === "View") {
+    p.append(row("Camera", B("Front", () => view("front")), B("Side", () => view("side")), B("Back", () => view("back")), B("Top", () => view("top")),
+      B("Face close-up", () => view("face")), B("Eye level (5'2\")", () => view("eye")), B("Whole den", () => view("wide"))));
+    p.append(row("Show", T("X-ray (see inside)", () => xray, setXray), T("Den", () => den.visible, v => { den.visible = v; studioFloor.visible = !v; if (!v) { tvScreen.visible = false; } else tvScreen.visible = tvOn; }),
+      T("People", () => people.visible, v => people.visible = v), T("Labels", () => labelsOn, v => labelsOn = v),
+      T("Balance point", () => FX.cg.visible, v => FX.cg.visible = v), T("Follow Homie", () => follow, v => follow = v), T("Auto-spin", () => spin, v => spin = v)));
+    const hs = document.createElement("label"); hs.className = "sl";
+    hs.innerHTML = `<span>Height</span><input type="range" min="36" max="48" step="1" value="${heightIn}"><span>${ftin(heightIn)}</span>`;
+    const hi = hs.querySelector("input"), ho = hs.querySelector("span:last-child");
+    hi.oninput = () => { setHeight(+hi.value); ho.textContent = ftin(heightIn); };
+    const preset = h => B(ftin(h), () => { setHeight(h); hi.value = h; ho.textContent = ftin(h); });
+    p.append(row("Height", hs, preset(36), preset(42), preset(48)));
+    const hn = note(heightText()); hn.id = "hstats"; p.append(hn);
+    p.append(note("X-ray makes the shell see-through so you can check where every part sits. Balance point: yellow = where his weight sits (it should be 1 in in front of the wheel axle, the green line)."));
+  } else if (tab === "Move") {
+    p.append(row("Gestures (5 servos: 2 per arm + head)", B("Wave", () => play(GESTURES.wave)), B("Point", () => play(GESTURES.point)), B("Shrug", () => play(GESTURES.shrug)),
+      B("Arms out", () => play(GESTURES.hug)), B("Cheer", () => play(GESTURES.cheer)), B("Look around", () => play(GESTURES.look)), B("Talk hands", () => play(GESTURES.talk)), B("Rest", () => play(GESTURES.rest))));
+    p.append(row("Fine-tune each joint", slider("Head turn", "head", -80, 80), slider("Right shoulder", "shR", -45, 170), slider("Right elbow", "elR", 0, 135),
+      slider("Left shoulder", "shL", -45, 170), slider("Left elbow", "elL", 0, 135)));
+    const sp = document.createElement("label"); sp.className = "sl";
+    sp.innerHTML = `<span>Servo speed</span><input type="range" min="60" max="500" step="10" value="${S.servoSpeed}"><span>${S.servoSpeed}°/s</span>`;
+    sp.querySelector("input").oninput = e => { S.servoSpeed = +e.target.value; sp.querySelector("span:last-child").textContent = S.servoSpeed + "°/s"; };
+    p.append(row("", sp), note("Limits from the design: shoulder −45° to 170°, elbow 0° to 135°, head ±80°. Real servos: MG996R about 350°/s with no load, slower with an arm on it. Gestures are blocked while he drives."));
+  } else if (tab === "Drive") {
+    const ft = 12 * IN;
+    p.append(row("Drive (1 ft per tap, 45° per turn)", B("▲", () => queue({ kind: "move", left: ft, dir: 1 }), null, "big"), B("▼", () => queue({ kind: "move", left: ft, dir: -1 }), null, "big"),
+      B("⟲", () => queue({ kind: "turn", left: D(45), dir: 1 }), null, "big"), B("⟳", () => queue({ kind: "turn", left: D(45), dir: -1 }), null, "big"),
+      B("Stop", () => { drive = []; }), B("Back to start", () => { drive = []; S.pose = { x: 0, z: 0, yaw: 0 }; })));
+    p.append(row("Demos", B("Patrol (out and back)", () => queue({ kind: "move", left: 0.8, dir: 1 }, { kind: "turn", left: Math.PI, dir: 1 }, { kind: "move", left: 0.8, dir: 1 }, { kind: "turn", left: Math.PI, dir: -1 })),
+      B("Spin in place", () => queue({ kind: "turn", left: 2 * Math.PI, dir: 1 })), B("Drive into the table (bump test)", () => queue({ kind: "move", left: 2, dir: 1 }))));
+    const sp = document.createElement("div"); sp.className = "row"; sp.append(...[[0.1, "4 in/s (first tests)"], [0.2, "8 in/s (planned)"], [0.3, "12 in/s (hard cap)"]].map(([v, l]) =>
+      { const b = B(l, () => { S.driveSpeed = v; render(); }); b.classList.toggle("on", S.driveSpeed === v); return b; }));
+    p.append(row("Speed"), sp, note("He drives at real Roomba speed. The front bumper stops him when he hits something; he has no bumper behind. In the real robot the small Pi also stops him on a cliff, a wheel lifting, or losing contact."));
+  } else if (tab === "Face") {
+    p.append(row("Expressions (7 in screen)", ...Object.keys(FACES).map(f => B(f[0].toUpperCase() + f.slice(1), () => { setFace(f); render(); }, null, face === f ? "on" : ""))));
+    p.append(row("Voice", B("Say something", () => { say(LINES[Math.floor(Math.random() * LINES.length)], Math.random() < 0.5 ? "sarcastic" : "happy"); play(GESTURES.talk); }),
+      B("Introduce yourself", () => { say("I'm Homie. Four feet tall, three and a half pounds of attitude, and a vacuum for legs.", "happy"); play(GESTURES.wave); })));
+    p.append(note("The real voice will come from Kokoro or Piper through the chest speaker; this page uses your phone's voice as a stand-in. The face could be the 7 in screen or an old Android phone (not decided)."));
+  } else if (tab === "Senses") {
+    p.append(row("What he senses", T("Floor lasers", () => FX.floor.visible, v => FX.floor.visible = v), T("Chest lasers", () => FX.chest.visible, v => FX.chest.visible = v),
+      T("Camera view", () => FX.cam.visible, v => FX.cam.visible = v), T("What the camera sees", () => pip, v => { pip = v; pipEl.style.display = v ? "block" : "none"; }),
+      T("Microphone", () => FX.mic.visible, v => FX.mic.visible = v), T("Speaker", () => FX.spk.visible, v => { FX.spk.visible = v; FX.spk.userData.keep = v; }),
+      T("Roomba's own sensors", () => FX.roomba.visible, v => FX.roomba.visible = v), T("Cooling airflow", () => FX.air.visible, v => FX.air.visible = v)));
+    p.append(row("", B("Show all", () => { ["floor", "chest", "cam", "mic", "spk", "roomba", "air"].forEach(k => FX[k].visible = true); FX.spk.userData.keep = true; render(); }), B("Hide all", () => { ["floor", "chest", "cam", "mic", "spk", "roomba", "air"].forEach(k => FX[k].visible = false); FX.spk.userData.keep = false; render(); })));
+    p.append(note("Red = 2 downward lasers on the bumper (tell a dark rug from a drop-off). Orange = 2 chest lasers that see table edges about 30 in up, which the bumper passes under. Blue = camera (66° wide). Purple = the Roomba's own cliff sensors, bumper light sensors and dock/virtual-wall receiver. Airflow: cool air in at the 3.6 in fan low in back, warm air out the torso top. Turn on X-ray to see it inside."));
+  } else if (tab === "Home") {
+    p.append(row("Ask Homie to…", B("Turn the lights off", () => setLights(!lightsOn, true), "lightsH"), B("Turn the TV on", () => setTV(!tvOn, true), "tvH")));
+    p.append(row("Room", T("Den lights", () => lightsOn, v => setLights(v)), T("TV", () => tvOn, v => setTV(v))));
+    p.append(note("He'll control lights and TVs through Home Assistant over Wi-Fi (the dashed line). Dumb TVs need an IR blaster. The den lights here are the 4 real ceiling lights from your house model."));
+  } else if (tab === "Parts") {
+    const groups = [["Base (Roomba 960)", ["roomba", "roomba_bumper", "wheel", "front_caster", "cliff_sensor", "ir_receiver_puck", "floor_laser", "int_roomba_battery", "int_small_pi"]],
+      ["Body (cone)", ["shell_base_plate", "shell_cone", "int_kill_switch", "int_fused_tap", "int_buck_5v_5a", "int_buck_6v_servo", "int_buck_12v_fan", "int_fan_92mm", "rear_service_hatch", "int_wire_trunk", "int_extra_battery_optional"]],
+      ["Torso", ["shell_torso", "int_big_pi", "int_servo_board", "int_speaker", "chest_laser", "chest_light", "estop_button", "int_shoulder_servo", "int_elbow_servo", "int_head_servo"]],
+      ["Arms + head", ["upper_arm", "forearm", "shell_head", "face_screen", "camera", "mic_array", "ear_ring"]]];
+    for (const [g, keys] of groups) p.append(row(g, ...keys.map(k => B(INFO[k][0], () => focusPart(k)))));
+    p.append(row("", T("Show the optional extra battery spot", () => showOpt, v => { showOpt = v; if (v && !xray) setXray(true); N.int_extra_battery_optional.visible = v; })));
+  }
+  syncButtons(); syncSliders();
+}
+
+// ------------------------------------------------------------------ part info (sizes in inches)
+const INFO = {
+  roomba: ["Roomba 960", "The base. 13.8 in round, 3.5 in tall. It drives, feels bumps, sees cliffs and carries its own battery. Stays stock: nothing drilled until we both agree."],
+  roomba_bumper: ["Front bumper", "The front half of the rim moves. It must stay free (about 1/4 in from anything fixed) or bumps won't register. Nothing above it may stick out past it."],
+  wheel: ["Drive wheels", "2.8 in wheels, 9.25 in apart, axle about at the center. Speed is capped at 12 in/s; about 8 in/s looks right for a 4 ft robot."],
+  front_caster: ["Front caster", "About 5.5 in in front of center. Nothing holds up the back, so his weight must sit at least 1 in in front of the wheel axle."],
+  cliff_sensor: ["Cliff sensors (Roomba)", "4 infrared sensors under the bumper. Dark rugs fool them into seeing a cliff, which is why we're adding the floor lasers."],
+  ir_receiver_puck: ["IR receiver", "Sees the dock and the virtual-wall barriers. Keep it uncovered."],
+  floor_laser: ["Floor lasers (VL53L1X)", "2 small laser distance sensors aimed down past the bumper, about $15 each. They tell a dark rug from a real drop-off. Planned for when the small Pi arrives."],
+  int_roomba_battery: ["Roomba battery", "Underneath, in front. Its door must still open. Tapping it for power is your call (not decided)."],
+  int_small_pi: ["Small Pi (Pi 5 1GB)", "Lives in the gutted dust bin and plugs into the Roomba's USB port. Does all the driving and driving safety: stops on bumps, cliffs, wheel lifts or lost contact."],
+  shell_base_plate: ["Base plate (printed)", "12 in ribbed plate floating 3/4 in above the Roomba on printed standoffs, screwed into the fixed holes (back rim and inner deck). Centered 1 in forward for balance."],
+  shell_cone: ["Cone body (printed rings)", "From 4.5 in to 23 in up, 11.4 in wide at the bottom to 7 in at the top. Stacked rings with inside ribs carry the load, no rods. PETG or ASA."],
+  int_kill_switch: ["Kill switch", "Cuts the power feed to the robot's added electronics. Low in the front for weight and easy reach."],
+  int_fused_tap: ["Fused power tap", "Fuse right where the power is taken off. Where the power comes from (Roomba battery or a separate pack) is still your call."],
+  int_buck_5v_5a: ["5 V 5 A converter", "Powers the Pis from the battery voltage (14.4 to 16.8 V)."],
+  int_buck_6v_servo: ["6 V servo converter", "Separate supply for the 5 servos so arm moves don't brown out the Pis."],
+  int_buck_12v_fan: ["12 V fan converter", "The fan can't run straight off the battery (up to 16.8 V). The Pi switches it on when it's warm (over about 140 °F)."],
+  int_fan_92mm: ["Cooling fan (your Technidyne)", "3.6 in, 12 V, 0.16 A. Pulls cool air in low at the back; warm air leaves through the torso top vents. Your toggle stays as a manual override."],
+  rear_service_hatch: ["Rear hatch", "Reach the Roomba's Clean button, the USB plug and the electronics without taking him apart."],
+  int_wire_trunk: ["Wire trunk", "All the wires run up the middle of the cone to the torso."],
+  int_extra_battery_optional: ["Extra battery spot (optional)", "Only if you go with a separate pack (about 1 to 2 lb). It would sit here: low and in front, which helps balance."],
+  shell_torso: ["Torso", "11.8 in wide, 8.7 in deep, 14.2 in tall, from 23.4 in to 37.6 in up. Holds the big Pi, servo board, speaker and the shoulder servos."],
+  int_big_pi: ["Big Pi (Pi 5 4GB)", "Runs the face, wake word and mic, speaker and arms. Talks to the small Pi over MQTT. The brain (Llama 3.1 on the Mac) stays off the robot."],
+  int_servo_board: ["Servo board (PCA9685)", "Drives all 5 servos from the big Pi."],
+  int_speaker: ["Speaker", "Behind the chest grille. His voice comes out here."],
+  chest_laser: ["Chest lasers (VL53L1X)", "2 forward-looking laser sensors. They see table and counter edges at torso height that the bumper passes under."],
+  chest_light: ["Chest light", "Status light. Pulses when he talks."],
+  estop_button: ["E-stop (back)", "Big red button. Tells the small Pi to stop the wheels and drop the Roomba to Passive. A true hardware stop is still to be decided with the power plan."],
+  int_shoulder_servo: ["Shoulder servos", "Metal-gear, 20 kg-cm class (DS3218). Swing the arm from −45° to 170°."],
+  int_elbow_servo: ["Elbow servos", "MG996R, mounted in the shoulder and driving the elbow by a pushrod, so no heavy servo hangs at the end of the arm. 0° to 135°."],
+  int_head_servo: ["Head servo", "Turns the head ±80° on a lazy-susan bearing, so the servo doesn't carry the head's weight."],
+  upper_arm: ["Arms", "About 15.4 in long, hollow printed. Hands are simple shapes. Raised arms reach past the bumper, so gestures only happen while he's stopped."],
+  forearm: ["Forearm", "Moved by the elbow servo through a pushrod."],
+  shell_head: ["Head", "10.6 in wide, 7.9 in deep, 7.5 in tall, top at 48 in. PLA is fine here. Keep it light: weight up here counts about 4 times against tipping."],
+  face_screen: ["Face", "7 in Pi screen or an old Android phone (not decided). Shows his eyes and mouth."],
+  camera: ["Camera (Pi Camera 3)", "Above the screen, about 66° wide. Turn on 'What the camera sees' in Senses."],
+  mic_array: ["Microphone", "On top of the head, away from the speaker, for the wake word and speech."],
+  ear_ring: ["Ear lights", "Accent lights. Pulse while he talks."],
+  person: ["Person for scale", ""], den: ["Den", "From your house scan (HomeAI). Ceiling is 6 ft 9 in."],
+};
+const ALIAS = [[/^(shell_roomba_body|roomba_top_trim|clean_button|int_bin_box|int_usb_cable)/, "roomba"], [/^wheel_/, "wheel"], [/^cliff_sensor/, "cliff_sensor"], [/^floor_laser/, "floor_laser"],
+  [/^standoff/, "shell_base_plate"], [/^(ring_seam|fan_grille)/, "shell_cone"], [/^int_shelf_ring/, "shell_cone"], [/^chest_laser/, "chest_laser"], [/^(chest_speaker_grille)/, "int_speaker"], [/^top_vents/, "int_fan_92mm"],
+  [/^int_shoulder_servo/, "int_shoulder_servo"], [/^int_elbow_servo|^int_pushrod/, "int_elbow_servo"], [/^(upper_arm|shoulder_joint|hand_)/, "upper_arm"], [/^(forearm|elbow_joint)/, "forearm"],
+  [/^(eye_|mouth|int_screen_board)/, "face_screen"], [/^(neck|head_pan)/, "int_head_servo"], [/^ear_ring/, "ear_ring"], [/^int_amp/, "int_speaker"]];
+function keyFor(name) { if (INFO[name]) return name; for (const [re, k] of ALIAS) if (re.test(name)) return k; return null; }
+function showCard(title, text) { card.querySelector("h3").textContent = title; card.querySelector("p").textContent = text; card.style.display = "block"; }
+const highlight = [];
+function flash(objs) {
+  for (const o of objs) o.traverse(m => { if (m.isMesh) { const om = m.material; const hm = om.clone(); hm.emissive = new THREE.Color(0xffb000); hm.emissiveIntensity = 1; hm.transparent = false; hm.opacity = 1; hm.depthWrite = true; m.material = hm; highlight.push([m, om]); } });
+  setTimeout(() => { while (highlight.length) { const [m, om] = highlight.pop(); m.material = om; } }, 1800);
+}
+function focusPart(k) {
+  const objs = []; homie.traverse(o => { if (o.isMesh && keyFor(o.name) === k) objs.push(o); });
+  if (k === "roomba") objs.push(N.shell_roomba_body);
+  if (!objs.length) return;
+  if (objs.some(o => o.userData.internal) && !xray) setXray(true);
+  flash(objs); showCard(...INFO[k]);
+  const c = new V3(), b = new THREE.Box3(); objs.forEach(o => b.expandByObject(o)); b.getCenter(c);
+  const dir = cam.position.clone().sub(controls.target).normalize(); flyTo(c.clone().add(dir.multiplyScalar(0.9)), c);
+  syncButtons();
+}
+
+// tap to identify
+const ray = new THREE.Raycaster(); let down = null;
+canvas.addEventListener("pointerdown", e => down = [e.clientX, e.clientY]);
+canvas.addEventListener("pointerup", e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6 || !homie) return;
+  ray.setFromCamera({ x: e.clientX / innerWidth * 2 - 1, y: -(e.clientY / innerHeight) * 2 + 1 }, cam);
+  const hits = ray.intersectObjects([homie, people, den].filter(o => o.visible), true).filter(h => h.object.visible && !(xray && h.object.userData.shell) && h.object.isMesh && !h.object.parent.name.startsWith("fx_"));
+  if (!hits.length) return;
+  let o = hits[0].object;
+  if (people.children.some(p => p === o || p.getObjectById(o.id))) {
+    const p = people.children.find(p => p === o || p.getObjectById(o.id)); showCard(p.name.includes("5ft10") ? "Person, 5'10\"" : "Person, 5'7\"", "For scale. Homie's head top is at 4 ft, about chest height on them."); return;
+  }
+  const m = o.name.match(/^furn__basement_sitting_area__(.+)$/);
+  if (m) { showCard(FURN[m[1]] || m[1], "Part of your den scan. Use it to check reach, clearance and sight lines."); return; }
+  if (/^(walls|floor)__/.test(o.name)) { showCard(...INFO.den); return; }
+  const k = keyFor(o.name); if (k) { flash([o]); showCard(...INFO[k]); }
+});
+
+// floating labels
+let labelsOn = false;
+const LABELS = [["shell_head", "Head + face"], ["camera", "Camera"], ["shell_torso", "Torso: big Pi, speaker"], ["shell_cone", "Printed cone"], ["roomba_bumper", "Bumper"],
+  ["estop_button", "E-stop"], ["int_fan_92mm", "Fan"], ["int_small_pi", "Small Pi (in bin)"], ["shoulder_joint_R", "Shoulder"], ["elbow_joint_R", "Elbow"], ["floor_laser_L", "Floor laser"], ["chest_laser_L", "Chest laser"]];
+const labelEls = LABELS.map(([n, t]) => { const d = document.createElement("div"); d.className = "lbl"; d.textContent = t; d.style.display = "none"; document.body.appendChild(d); return [n, d]; });
+const tmp = new V3();
+function place(el, p) { tmp.copy(p).project(cam); if (tmp.z > 1 || tmp.z < -1) { el.style.display = "none"; return; } el.style.display = "block"; el.style.left = (tmp.x * 0.5 + 0.5) * innerWidth + "px"; el.style.top = (-tmp.y * 0.5 + 0.5) * innerHeight + "px"; }
+
+// ------------------------------------------------------------------ loop
+const clock = new THREE.Clock(); let T0 = 0;
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05); T0 += dt; const t = T0;
+  if (homie) {
+    updateJoints(dt); updateDrive(dt); applyPose(); updateFace(t, dt);
+    if (talking > 0) { talking -= dt; if (talking <= 0) FX.spk.visible = !!FX.spk.userData.keep; }
+    if (bumpFlash > 0) { bumpFlash -= dt; N.roomba_bumper.material.emissive = new THREE.Color(0xff2200); N.roomba_bumper.material.emissiveIntensity = Math.max(0, bumpFlash) * 3; }
+    // effects
+    FX.micRings.forEach((r, i) => { const k = (t * 0.6 + i / 3) % 1; r.scale.setScalar(0.4 + k * 2.6); r.position.y = N.mic_array.position.y + 0.01 + k * 0.08; r.material.opacity = 0.7 * (1 - k); });
+    FX.spkRings.forEach((r, i) => { const k = (t * 0.9 + i / 3) % 1; r.scale.setScalar(0.5 + k * 3); r.position.set(FX.spkBase.x, FX.spkBase.y, FX.spkBase.z + 0.01 + k * 0.35); r.material.opacity = 0.7 * (1 - k); });
+    if (FX.irRing) { const k = (t * 0.5) % 1; FX.irRing.scale.setScalar(0.3 + k); FX.irRing.material.opacity = 0.6 * (1 - k); }
+    if (FX.air.visible) {
+      const a = FX.airPts.attributes.position.array, c = FX.airPts.attributes.color.array, tmpv = new V3();
+      FX.airSeed.forEach((s, i) => { s[0] = (s[0] + dt * 0.22) % 1; FX.airPath.getPointAt(s[0], tmpv); a[i * 3] = tmpv.x + s[1]; a[i * 3 + 1] = tmpv.y; a[i * 3 + 2] = tmpv.z + s[2];
+        const w = s[0]; c[i * 3] = 0.3 + 0.7 * w; c[i * 3 + 1] = 0.7 - 0.3 * w; c[i * 3 + 2] = 1 - 0.8 * w; });
+      FX.airPts.attributes.position.needsUpdate = true; FX.airPts.attributes.color.needsUpdate = true;
+    }
+    if (tvOn) drawTV(t);
+    // camera follow + fly
+    if (fly) { fly.k = Math.min(1, fly.k + dt * 1.6); const e = 1 - Math.pow(1 - fly.k, 3); cam.position.lerpVectors(fly.p0, fly.p1, e); controls.target.lerpVectors(fly.t0, fly.t1, e); if (fly.k >= 1) fly = null; }
+    else if (follow && S.driving) { const want = new V3(S.pose.x, 0.62, S.pose.z), d = want.clone().sub(controls.target); controls.target.add(d); cam.position.add(d); }
+    if (spin && !fly) { const o = cam.position.clone().sub(controls.target); o.applyAxisAngle(new V3(0, 1, 0), dt * 0.35); cam.position.copy(controls.target).add(o); }
+    key.target.position.set(S.pose.x, 0.5, S.pose.z); key.position.set(S.pose.x + 1.2, 3.2, S.pose.z + 1.8);
+    // labels
+    for (const tg of tags) { const show = tg.follow ? true : people.visible; if (!show) { tg.el.style.display = "none"; continue; }
+      const p = tg.follow ? homie.localToWorld(new V3(-0.42, tg.y, 0)) : (() => { const b = new THREE.Box3().setFromObject(tg.obj), c = new V3(); b.getCenter(c); return new V3(c.x, tg.y, c.z); })(); place(tg.el, p); }
+    for (const [n, el] of labelEls) { if (!labelsOn) { el.style.display = "none"; continue; } const p = new V3(); N[n].getWorldPosition(p); place(el, p); }
+    readout.textContent = `head ${Math.round(S.cur.head)}°   R shoulder ${Math.round(S.cur.shR)}° elbow ${Math.round(S.cur.elR)}°   L shoulder ${Math.round(S.cur.shL)}° elbow ${Math.round(S.cur.elL)}°` +
+      `\nheight ${ftin(heightIn)}, balance point ${hstats.cg.toFixed(1)} in up, tips with a ${hstats.push.toFixed(1)} lb shove at the head` + (S.driving ? `\ndriving ${(S.driveSpeed / IN).toFixed(0)} in/s` : "");
+  }
+  controls.update();
+  R.setScissorTest(false); R.setViewport(0, 0, innerWidth, innerHeight); R.render(scene, cam);
+  if (pip && homie) {
+    const r = pipEl.getBoundingClientRect(), H = innerHeight;
+    const camWas = FX.cam.visible; FX.cam.visible = false;
+    R.setScissorTest(true); R.setScissor(r.left, H - r.bottom, r.width, r.height); R.setViewport(r.left, H - r.bottom, r.width, r.height);
+    eyeCam.aspect = r.width / r.height; eyeCam.updateProjectionMatrix(); R.render(scene, eyeCam); R.setScissorTest(false);
+    FX.cam.visible = camWas;
+  }
+}
+frame();
+</script>
+</body>
+</html>

@@ -1,0 +1,1 @@
+clear; grep -v -e weakref -e info.func -e '~~~' -e 'func(' -e '\^\^\^' b.log | head -40

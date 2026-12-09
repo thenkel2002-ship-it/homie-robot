@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Homie: how he's built</title>
+<style>
+  :root { --bg:#101215; --panel:rgba(20,22,26,.93); --ink:#eef0f3; --mute:#9aa3ad; --acc:#19c3d6; --chip:#2a2e35; --hi:#ffb020; }
+  @media (prefers-color-scheme: light) { :root { --bg:#e8eaed; --panel:rgba(255,255,255,.95); --ink:#15181c; --mute:#5d6670; --chip:#e1e4e8; } }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--ink); font:14px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; }
+  canvas#c { position:fixed; inset:0; width:100%; height:100%; touch-action:none; display:block; }
+  #top { position:fixed; left:12px; top:10px; right:12px; pointer-events:none; }
+  #top h1 { margin:0; font-size:17px; } #top p { margin:2px 0 0; color:var(--mute); font-size:12px; max-width:460px; }
+  #load { position:fixed; inset:0; display:grid; place-items:center; color:var(--mute); pointer-events:none; }
+  #sheet { position:fixed; left:0; right:0; bottom:0; background:var(--panel); backdrop-filter:blur(8px); border-top:1px solid rgba(128,128,128,.25); }
+  #grab { height:22px; display:grid; place-items:center; cursor:grab; touch-action:none; }
+  #grab::before { content:""; width:44px; height:5px; border-radius:3px; background:var(--mute); opacity:.6; }
+  #sheet.min #pane { display:none; }
+  #tabs { display:flex; gap:2px; padding:6px 8px 0; overflow-x:auto; scrollbar-width:none; }
+  #tabs button { flex:0 0 auto; border:0; background:none; color:var(--mute); font:600 13px system-ui; padding:8px 12px; border-bottom:2px solid transparent; }
+  #tabs button.on { color:var(--ink); border-bottom-color:var(--acc); }
+  #pane { max-height:38vh; overflow-y:auto; padding:8px 10px calc(10px + env(safe-area-inset-bottom)); }
+  .row { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 8px; align-items:center; }
+  .row h4 { width:100%; margin:4px 0 0; font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--mute); }
+  .b { border:0; border-radius:999px; padding:8px 13px; background:var(--chip); color:var(--ink); font:500 13px system-ui; }
+  .b.on { background:var(--acc); color:#001014; } .b.sm { padding:6px 10px; font-size:12px; min-width:34px; }
+  .sl { display:grid; grid-template-columns:118px 1fr 54px; align-items:center; gap:8px; width:100%; font-size:13px; }
+  .sl input { width:100%; accent-color:var(--acc); } .sl span:last-child { text-align:right; color:var(--mute); font-variant-numeric:tabular-nums; }
+  .step h3 { margin:2px 0 4px; font-size:15px; } .step p { margin:0 0 6px; font-size:13px; } .step ul { margin:0 0 4px 18px; padding:0; font-size:13px; }
+  .note { color:var(--mute); font-size:12px; margin:0; width:100%; }
+  .plist button { display:block; width:100%; text-align:left; border:0; background:none; color:var(--ink); padding:6px 4px; border-bottom:1px solid rgba(128,128,128,.15); font:13px system-ui; }
+  .plist button small { color:var(--mute); float:right; }
+  #card { position:fixed; right:10px; top:60px; width:min(340px, calc(100% - 20px)); background:var(--panel); border-radius:12px; padding:10px 12px; display:none; box-shadow:0 6px 24px rgba(0,0,0,.3); }
+  #card h3 { margin:0 26px 4px 0; font-size:15px; } #card p { margin:0 0 4px; font-size:13px; } #card .dim { color:var(--hi); font-weight:600; font-size:12px; }
+  #card .x { position:absolute; right:6px; top:4px; border:0; background:none; color:var(--mute); font-size:20px; }
+  .lbl { position:fixed; font:600 11px system-ui; color:#fff; background:rgba(0,0,0,.66); padding:2px 6px; border-radius:6px; pointer-events:none; transform:translate(-50%,-110%); white-space:nowrap; }
+  .lbl i { font-style:normal; color:#ffd27a; font-weight:500; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="top"><h1>Homie: how he's built (true size)</h1><p>Every part at its real size. Step through the build, pull it apart, move the joints. Tap any part for what it is and its size in inches.</p></div>
+<div id="load">Loading the parts…</div>
+<div id="card"><button class="x" onclick="card.style.display='none'">×</button><h3></h3><p class="dim"></p><p class="d"></p></div>
+<div id="sheet"><div id="grab" title="Drag down to hide, up to show more"></div><div id="tabs"></div><div id="pane"></div></div>
+<!--DATA-->
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/environments/RoomEnvironment.js"></script>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const card = $("#card");
+const V3 = THREE.Vector3, D = THREE.MathUtils.degToRad, IN = 0.0254;
+const inches = m => { const v = m / IN; return (v >= 10 ? v.toFixed(1) : v.toFixed(2)).replace(/\.?0+$/, "") + " in"; };
+
+// ------------------------------------------------------------ scene
+const canvas = $("#c");
+const R = new THREE.WebGLRenderer({ canvas, antialias: true });
+R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.outputEncoding = THREE.sRGBEncoding;
+R.toneMapping = THREE.ACESFilmicToneMapping; R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+R.localClippingEnabled = true;
+const scene = new THREE.Scene();
+const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+scene.background = new THREE.Color(dark ? 0x15181c : 0xdde1e5);
+scene.environment = new THREE.PMREMGenerator(R).fromScene(new THREE.RoomEnvironment(), 0.04).texture;
+const cam = new THREE.PerspectiveCamera(40, 1, 0.01, 40);
+cam.position.set(1.5, 1.2, 1.9);
+const controls = new THREE.OrbitControls(cam, canvas);
+controls.target.set(0, 0.6, 0); controls.enableDamping = true; controls.minDistance = 0.08; controls.maxDistance = 8;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 0.35));
+const key = new THREE.DirectionalLight(0xfff4e6, 1.2); key.position.set(1.4, 3, 2); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0003; key.shadow.normalBias = 0.01;
+Object.assign(key.shadow.camera, { left: -1.2, right: 1.2, top: 1.6, bottom: -0.4, near: 0.5, far: 7 }); scene.add(key);
+const fill = new THREE.DirectionalLight(0xdfe8ff, 0.35); fill.position.set(-2, 1.5, -1.5); scene.add(fill);
+const floor = new THREE.Mesh(new THREE.CircleGeometry(3, 64), new THREE.MeshStandardMaterial({ color: dark ? 0x23272d : 0xcfd4d9, roughness: 0.95 }));
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+const grid = new THREE.GridHelper(3.048, 10, dark ? 0x56606b : 0x8b949e, dark ? 0x353b43 : 0xb3bac2);   // 1 ft squares
+grid.position.y = 0.0015; scene.add(grid);
+function resize() { const w = innerWidth, h = innerHeight; R.setSize(w, h, false); cam.aspect = w / h; cam.fov = w < h ? 56 : 38; cam.updateProjectionMatrix(); }
+addEventListener("resize", resize); resize();
+
+// cutaway plane (x)
+const clip = new THREE.Plane(new V3(-1, 0, 0), 10);
+
+// ------------------------------------------------------------ load embedded models
+const b2ab = id => { const b = atob(document.getElementById(id).textContent.trim()); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; };
+const loader = new THREE.GLTFLoader();
+const parse = id => new Promise((ok, bad) => loader.parse(b2ab(id), "", g => ok(g.scene), bad));
+let model, person, N = {}, parts = [];
+const J = { shL: 0, elL: 0, shR: 0, elR: 0, pan: 0, tilt: 0 };
+const LIM = { shL: [-45, 170], shR: [-45, 170], elL: [0, 135], elR: [0, 135], pan: [-80, 80], tilt: [-25, 25] };
+let curStep = 11, explode = 0, xray = false, showLabels = true, rods = {};
+
+Promise.all([parse("mechData"), parse("peopleData")]).then(([m, p]) => {
+  model = m; scene.add(model);
+  model.traverse(o => { if (o.name) N[o.name] = o; });
+  setupParts();
+  person = p.getObjectByName("person_5ft10"); if (person) { person.removeFromParent(); person.position.set(0.25, 0, -0.35); person.visible = false;
+    person.traverse(o => { if (o.isMesh) { o.material = new THREE.MeshStandardMaterial({ color: 0x2b3340, roughness: 0.8 }); o.castShadow = true; } });
+    scene.add(person); }
+  buildUI(); $("#load").remove();
+  setStep(11);
+}).catch(e => { $("#load").textContent = "Couldn't load: " + (e && e.message || e); console.error(e); });
+
+const SKIN = /^skin_white$/;
+function setupParts() {
+  model.updateMatrixWorld(true);
+  model.traverse(o => {
+    if (!o.isMesh) return;
+    // the part object is the mesh itself, or its parent group when glTF split it by material
+    const part = o.userData.title ? o : (o.parent && o.parent.userData.title ? o.parent : null);
+    if (!part) return;
+    o.castShadow = true; o.receiveShadow = true;
+    const m = o.material.clone(); m.clippingPlanes = [clip]; m.clipShadows = true;
+    m.userData.skin = SKIN.test(o.material.name); m.userData.baseEm = m.emissive ? m.emissive.clone() : null; m.userData.baseEI = m.emissiveIntensity;
+    o.material = m;
+  });
+  const seen = new Set();
+  model.traverse(o => {
+    const u = o.userData; if (!u.title || seen.has(o)) return; seen.add(o);
+    const ex = u.ex || [0, 0, 0];
+    o.userData.base = o.position.clone();
+    o.userData.exv = new V3(ex[0], ex[2], -ex[1]);   // Blender xyz -> three
+    const bb = new THREE.Box3().setFromObject(o), sz = bb.getSize(new V3());
+    o.userData.dims = `${inches(sz.x)} wide × ${inches(sz.z)} deep × ${inches(sz.y)} tall`;
+    o.userData.mats = []; o.traverse(c => { if (c.isMesh) o.userData.mats.push(c.material); });
+    parts.push(o);
+    if (u.label) { const el = document.createElement("div"); el.className = "lbl"; document.body.appendChild(el); o.userData.lblEl = el;
+      el.innerHTML = u.title.replace(/\s*\(.*\)$/, "").replace(/,.*$/, "") + (/^\d+ ?x /i.test(u.title) ? "" : " <i>" + inches(Math.max(sz.x, sz.y, sz.z)) + "</i>"); }
+    if (u.rod) o.visible = false;   // replaced by a live three.js pushrod
+  });
+  // live pushrods
+  const steel = new THREE.MeshStandardMaterial({ color: 0xbfc3c8, metalness: 0.95, roughness: 0.3, clippingPlanes: [clip] });
+  const ball = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.4, clippingPlanes: [clip] });
+  for (const s of ["L", "R"]) {
+    const g = new THREE.Group(); g.name = "live_rod_" + s;
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.001, 0.001, 1, 8), steel); shaft.castShadow = true;
+    const a = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 14, 10), ball), b = a.clone();
+    g.add(shaft, a, b); scene.add(g);
+    const src = N["pushrod_" + s];
+    g.userData = { ...src.userData, isRod: true, shaft, a, b, src };
+    g.traverse(c => { if (c.isMesh) c.userData.partRef = g; });
+    rods[s] = g;
+  }
+}
+
+// ------------------------------------------------------------ joints
+function applyJoints() {
+  for (const s of ["L", "R"]) {
+    const sh = N["sh_" + s], el = N["el_" + s], hn = N["horn_" + s];
+    if (sh) sh.rotation.x = -D(J["sh" + s]);
+    if (el) el.rotation.x = -D(J["el" + s]);
+    if (hn) hn.rotation.x = -D(J["el" + s]);   // parallelogram: servo arm turns exactly as much as the elbow
+  }
+  if (N.pan) N.pan.rotation.y = D(J.pan);
+  if (N.tilt) N.tilt.rotation.x = -D(J.tilt);
+}
+const _a = new V3(), _b = new V3(), _q = new THREE.Quaternion(), UP = new V3(0, 1, 0);
+function updateRods() {
+  model.updateMatrixWorld(true);
+  for (const s of ["L", "R"]) {
+    const g = rods[s]; if (!g) continue;
+    N["rod_a_" + s].getWorldPosition(_a); N["rod_b_" + s].getWorldPosition(_b);
+    const d = _a.clone().sub(_b), L = d.length();
+    g.userData.shaft.position.copy(_b).addScaledVector(d, 0.5);
+    g.userData.shaft.scale.set(1, L, 1);
+    g.userData.shaft.quaternion.setFromUnitVectors(UP, d.normalize());
+    g.userData.a.position.copy(_a); g.userData.b.position.copy(_b);
+    g.visible = g.userData.src.userData.stepVis !== false;
+  }
+}
+
+// ------------------------------------------------------------ steps / explode / highlight
+const STEPS = [
+  null,
+  { t: "1. Get the Roomba ready", d: "Top cover off (done). Gut the bin but leave it in. Plug a right-angle micro-USB data cable into the port on the rear-right rim. Don't touch the nav camera in the middle or its ribbon.", buy: ["Right-angle micro-USB data cable, 3 ft"] },
+  { t: "2. Bolt on the printed deck", d: "4 pieces printed in PETG or ASA (5 walls, 40-50% infill, 5/16 in thick). They copy the top cover, so the holes and openings match. Lock the pieces together, lay the deck on the rim, put in the 10 inner screws first (originals plus 1/4 in), then the 14 rear bolts with a washer and nylock nut underneath each. Snap on the USB hatch.", buy: ["14 × M4 × 25 mm socket bolts", "14 × M4 nylock nuts + 28 washers", "10 screws, 1/4 in longer than the originals"] },
+  { t: "3. Slide in the gussets", d: "Your idea: 6 printed ribs slide into slots in the deck. When ring 1 drops over them they're locked in, bracing the deck to the body.", buy: [] },
+  { t: "4. Power bay + ring 1", d: "On the deck: kill switch, fused battery tap (your call), 12 V fan converter. Clip the 2 floor lasers to the bumper. Fan and grille go in the back of ring 1. Lower ring 1 over the gussets and screw it down (6 × M3 into brass inserts). The front door lets you reach the Clean button and the kill switch.", buy: ["Kill switch", "Inline blade-fuse holder", "12 V step-down board", "2 × VL53L1X laser sensors", "Brass heat-set inserts M3 (bag of 100)"] },
+  { t: "5. Rings 2 to 4 + wire trunk", d: "Each ring's lip snaps into the one below so it lines up, then 6 M3 screws hold it. The shelf in ring 2 is for an optional battery later. The 3/4 in split loom runs up the middle with the wires.", buy: ["3/4 in split loom, 3 ft", "M3 × 10 mm screws (bag)"] },
+  { t: "6. Torso frame + electronics", d: "The frame bolts onto the top of the cone. On its back wall: the Pi 3 B, servo board, 5 V converter (Pi + tablet) and 6 V converter (servos only). USB, power and laser wires come up the trunk. Stop button on the back.", buy: ["Raspberry Pi 3 B (or 3 A+)", "PCA9685 servo board", "5 V 5 A step-down", "6 V step-down for servos", "Stop button"] },
+  { t: "7. Shoulders", d: "Press a 608 skateboard bearing into each side wall. Center each DS3218 servo at its middle position before fitting anything to it. The hub: aluminium horn on the servo inside, steel pin through the bearing, flange outside for the arm. The bearing holds the arm up; the servo only turns it.", buy: ["2 × DS3218 servo (20 kg-cm)", "2 × 25T aluminium disc horn", "608 bearings (10-pack)"] },
+  { t: "8. Arms + elbow pushrods", d: "Elbow servo goes in the top of the upper arm, its arm set forward and down. The forearm swings on an M5 bolt through 2 small bearings. The pushrod's ball ends snap onto the servo arm and the elbow lever: same length, so the elbow copies the servo exactly. Bolt the arm to the hub flange with 4 M3 screws.", buy: ["2 × MG996R servo", "2 × pushrod sets (2 mm rod + ball links)", "4 × 625 bearings", "2 × M5 × 60 mm bolt + nylock"] },
+  { t: "9. Neck: turn + tilt", d: "4 in lazy-susan bearing on the torso top. Turn servo hangs underneath, shaft up through the middle. The yoke sits on top; tilt servo on its right arm, a 608 bearing on the left, so the hinge carries the head and the servo just tilts it.", buy: ["4 in lazy-susan bearing", "2 × MG996R servo (turn + tilt)"] },
+  { t: "10. Head + tablet face", d: "The head chassis hangs on the tilt hinge. Tablet tray and the Galaxy Tab E go on the front (sideways), Pi camera above the screen, ear light rings, then the head shell over it all. The tablet's charge cable comes up the neck with a slack loop for turning.", buy: ["Pi Camera Module 3 + long ribbon", "2 × LED rings (optional)"] },
+  { t: "11. Skins on", d: "Front skin (chest grille + light bar) and side skins snap on. They're only covers: pop them off to reach the Pi.", buy: [] },
+];
+function setStep(n) {
+  curStep = n;
+  for (const p of parts) {
+    const st = p.userData.step;
+    p.userData.stepVis = st <= n;
+    p.visible = !p.userData.rod && st <= n;
+  }
+  for (const s in rods) rods[s].visible = N["pushrod_" + s].userData.step <= n;
+  applyLook(); renderStepPane();
+}
+const HI = new THREE.Color(0xff8a10);
+function applyLook() {
+  for (const p of parts) for (const m of p.userData.mats) {
+    const cur = p.userData.step === curStep && curStep < 11;
+    if (!m.userData.baseCol) m.userData.baseCol = m.color.clone();
+    if (m.userData.baseEm && m.userData.baseEm.getHex() === 0) m.color.copy(m.userData.baseCol).lerp(HI, cur ? 0.55 : 0);
+    const see = xray && m.userData.skin;
+    m.transparent = see; m.opacity = see ? 0.18 : 1; m.depthWrite = !see; m.needsUpdate = true;
+  }
+}
+function applyExplode() {
+  for (const p of parts) p.position.copy(p.userData.base).addScaledVector(p.userData.exv, explode * 1.6);
+}
+
+// ------------------------------------------------------------ picking + card
+const ray = new THREE.Raycaster(), ptr = new THREE.Vector2(); let downAt = null;
+canvas.addEventListener("pointerdown", e => downAt = [e.clientX, e.clientY]);
+canvas.addEventListener("pointerup", e => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 6) return;
+  ptr.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); ray.setFromCamera(ptr, cam);
+  const hits = ray.intersectObjects([model, rods.L, rods.R].filter(Boolean), true).filter(h => {
+    for (let o = h.object; o; o = o.parent) if (!o.visible) return false;
+    return clip.distanceToPoint(h.point) >= 0 && !(xray && h.object.material.userData.skin);
+  });
+  if (!hits.length) { card.style.display = "none"; return; }
+  let o = hits[0].object; o = o.userData.partRef || o; while (o && !o.userData.title) o = o.parent;
+  if (o) showCard(o);
+});
+let flash = null;
+function showCard(o) {
+  const u = o.userData;
+  card.querySelector("h3").textContent = u.title;
+  card.querySelector(".dim").textContent = (u.dims || "") + (u.step ? `  ·  step ${u.step}` : "");
+  card.querySelector(".d").textContent = u.desc || "";
+  card.style.display = "block";
+  flash = { o, t: performance.now() };
+}
+function focusPart(o) {
+  const bb = new THREE.Box3().setFromObject(o), c = bb.getCenter(new V3()), r = Math.max(0.06, bb.getSize(new V3()).length());
+  const dir = cam.position.clone().sub(controls.target).normalize();
+  tween(controls.target.clone(), c, cam.position.clone(), c.clone().addScaledVector(dir, r * 2.2));
+  showCard(o);
+}
+let tw = null;
+function tween(t0, t1, p0, p1) { tw = { t0, t1, p0, p1, s: performance.now() }; }
+const VIEWS = {
+  "Whole robot": [[0, 0.62, 0], [1.5, 1.2, 1.9]], "Front": [[0, 0.62, 0], [0, 0.7, 2.6]], "Side": [[0, 0.62, 0], [2.6, 0.7, 0]],
+  "Back": [[0, 0.62, 0], [0, 0.8, -2.5]], "Deck + bolts": [[0, 0.1, 0], [0.45, 0.45, 0.45]], "Shoulder": [[0.14, 0.88, 0.03], [0.45, 0.98, 0.35]],
+  "Elbow pushrod": [[0.19, 0.8, 0.03], [0.5, 0.85, 0.25]], "Neck + tilt": [[0, 1.03, 0.03], [0.32, 1.12, 0.32]], "Head": [[0, 1.1, 0.03], [0.25, 1.2, 0.55]],
+};
+function view(n) { const v = VIEWS[n]; tween(controls.target.clone(), new V3(...v[0]), cam.position.clone(), new V3(...v[1])); }
+
+// ------------------------------------------------------------ UI
+const TABS = ["Build", "Move", "View", "Parts"]; let tab = "Build";
+function buildUI() {
+  const tb = $("#tabs");
+  for (const t of TABS) { const b = document.createElement("button"); b.textContent = t; b.onclick = () => { tab = t; renderPane(); }; tb.appendChild(b); }
+  renderPane();
+}
+function btn(label, on, fn, cls = "") { const b = document.createElement("button"); b.className = "b " + cls + (on ? " on" : ""); b.textContent = label; b.onclick = fn; return b; }
+function row(title) { const r = document.createElement("div"); r.className = "row"; if (title) { const h = document.createElement("h4"); h.textContent = title; r.appendChild(h); } return r; }
+function slider(label, min, max, val, fn, unit = "°") {
+  const w = document.createElement("label"); w.className = "sl";
+  w.innerHTML = `<span>${label}</span><input type="range" min="${min}" max="${max}" step="1" value="${val}"><span>${val}${unit}</span>`;
+  const i = w.querySelector("input"), o = w.lastChild; i.oninput = () => { o.textContent = i.value + unit; fn(+i.value); }; return w;
+}
+function renderPane() {
+  [...$("#tabs").children].forEach(b => b.classList.toggle("on", b.textContent === tab));
+  const p = $("#pane"); p.innerHTML = "";
+  if (tab === "Build") renderStepPane();
+  if (tab === "Move") {
+    const r = row("Joints (servo angles)");
+    for (const [k, lab] of [["shL", "Left shoulder"], ["elL", "Left elbow"], ["shR", "Right shoulder"], ["elR", "Right elbow"], ["pan", "Head turn"], ["tilt", "Head tilt"]])
+      r.appendChild(slider(lab, LIM[k][0], LIM[k][1], J[k], v => { J[k] = v; anim = null; }));
+    p.appendChild(r);
+    const g = row("Try a move");
+    g.append(btn("Wave", false, () => play("wave")), btn("Shrug", false, () => play("shrug")), btn("Nod", false, () => play("nod")),
+             btn("Look around", false, () => play("look")), btn("Rest", false, () => play("rest")));
+    p.appendChild(g);
+    p.insertAdjacentHTML("beforeend", `<p class="note">Watch the elbow: the pushrod inside the upper arm moves with it. Try "Elbow pushrod" under View for a close look, and turn on X-ray.</p>`);
+  }
+  if (tab === "View") {
+    const r = row("Camera"); for (const n in VIEWS) r.appendChild(btn(n, false, () => view(n), "sm")); p.appendChild(r);
+    const r2 = row("See inside");
+    r2.append(btn("X-ray skins", xray, () => { xray = !xray; applyLook(); renderPane(); }),
+              btn("Labels", showLabels, () => { showLabels = !showLabels; renderPane(); }),
+              btn("5'10\" person", person && person.visible, () => { if (person) person.visible = !person.visible; renderPane(); }));
+    r2.appendChild(slider("Cut in half", 0, 100, cutPct, v => { cutPct = v; clip.constant = v === 0 ? 10 : 0.36 - v / 100 * 0.72; }, "%"));
+    p.appendChild(r2);
+    p.insertAdjacentHTML("beforeend", `<p class="note">Floor grid = 1 ft squares. Yellow ruler = 48 in, a tick every inch.</p>`);
+  }
+  if (tab === "Parts") {
+    const l = document.createElement("div"); l.className = "plist";
+    const by = {}; for (const pp of parts) { if (!pp.userData.step) continue; (by[pp.userData.step] = by[pp.userData.step] || []).push(pp); }
+    for (const st of Object.keys(by).sort((a, b) => a - b)) {
+      l.insertAdjacentHTML("beforeend", `<h4 style="margin:8px 0 2px;font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em">${STEPS[st].t}</h4>`);
+      const seenT = new Set();
+      for (const pp of by[st]) {
+        const key = pp.userData.title; if (seenT.has(key)) continue; seenT.add(key);
+        const b = document.createElement("button"); b.innerHTML = `${key}<small>${pp.userData.dims.split(" × ")[0]}</small>`;
+        b.onclick = () => { if (curStep < pp.userData.step) setStep(11); focusPart(pp); }; l.appendChild(b);
+      }
+    }
+    p.appendChild(l);
+  }
+}
+let cutPct = 0;
+function renderStepPane() {
+  if (tab !== "Build") return;
+  const p = $("#pane"); p.innerHTML = "";
+  const r = row(); r.appendChild(btn("◀", false, () => setStep(Math.max(1, curStep - 1)), "sm"));
+  for (let i = 1; i <= 11; i++) r.appendChild(btn(String(i), i === curStep, () => setStep(i), "sm"));
+  r.appendChild(btn("▶", false, () => setStep(Math.min(11, curStep + 1)), "sm"));
+  p.appendChild(r);
+  const s = STEPS[curStep], d = document.createElement("div"); d.className = "step";
+  d.innerHTML = `<h3>${s.t}</h3><p>${s.d}</p>` + (s.buy.length ? `<p class="note">To buy for this step:</p><ul>${s.buy.map(b => `<li>${b}</li>`).join("")}</ul>` : "") +
+    (curStep < 11 ? `<p class="note">Orange = the parts added in this step.</p>` : "");
+  p.appendChild(d);
+  p.appendChild(slider("Pull apart", 0, 100, Math.round(explode * 100), v => { explode = v / 100; applyExplode(); }, "%"));
+}
+
+// ------------------------------------------------------------ draggable bottom sheet
+// drag the handle down to shrink the controls (all the way = just the tabs), up to grow them; tap it to toggle
+(() => {
+  const sheet = $("#sheet"), pane = $("#pane"), grab = $("#grab");
+  let paneH = Math.round(innerHeight * 0.38), drag = null;
+  const setH = h => {
+    const max = Math.round(innerHeight * 0.8);
+    if (h < 40) { sheet.classList.add("min"); return; }
+    sheet.classList.remove("min"); paneH = Math.min(max, Math.max(60, h)); pane.style.maxHeight = paneH + "px";
+  };
+  const start = (y, id) => { drag = { y, h: sheet.classList.contains("min") ? 0 : pane.getBoundingClientRect().height, moved: false }; if (id != null) grab.setPointerCapture(id); };
+  const move = y => { if (!drag) return; const dy = y - drag.y; if (Math.abs(dy) > 4) drag.moved = true; if (drag.moved) setH(drag.h - dy); };
+  const end = () => { if (!drag) return;
+    if (!drag.moved) { if (sheet.classList.contains("min")) setH(paneH); else sheet.classList.add("min"); }
+    drag = null; };
+  for (const el of [grab, $("#tabs")]) {
+    el.addEventListener("pointerdown", e => { if (el.id === "tabs" && e.target.tagName === "BUTTON") return; start(e.clientY, e.pointerId); });
+  }
+  grab.addEventListener("pointermove", e => move(e.clientY));
+  grab.addEventListener("pointerup", end); grab.addEventListener("pointercancel", end);
+  // tapping a tab while collapsed opens the sheet again
+  $("#tabs").addEventListener("click", () => { if (sheet.classList.contains("min")) setH(paneH); });
+})();
+
+// ------------------------------------------------------------ canned moves
+let anim = null;
+const MOVES = {
+  wave: t => ({ shR: 150, elR: 60 + 30 * Math.sin(t * 7), shL: 0, elL: 10, pan: -15, tilt: 8 }),
+  shrug: t => ({ shL: 25, shR: 25, elL: 95, elR: 95, tilt: -8 + 4 * Math.sin(t * 5), pan: 0 }),
+  nod: t => ({ tilt: 15 * Math.sin(t * 5), pan: 0 }),
+  look: t => ({ pan: 70 * Math.sin(t * 1.4), tilt: 10 * Math.sin(t * 0.9) }),
+  rest: () => ({ shL: 0, elL: 0, shR: 0, elR: 0, pan: 0, tilt: 0 }),
+};
+function play(n) { anim = { n, s: performance.now() }; }
+
+// ------------------------------------------------------------ loop
+const _v = new V3();
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (tw) { const k = Math.min(1, (now - tw.s) / 700), e = k * k * (3 - 2 * k);
+    controls.target.lerpVectors(tw.t0, tw.t1, e); cam.position.lerpVectors(tw.p0, tw.p1, e); if (k >= 1) tw = null; }
+  controls.update();
+  if (model) {
+    if (anim) {
+      const t = (now - anim.s) / 1000, tgt = MOVES[anim.n](t);
+      for (const k in tgt) { const v = THREE.MathUtils.clamp(tgt[k], ...LIM[k]); J[k] += (v - J[k]) * 0.12; }
+      if (anim.n === "rest" && t > 2) anim = null;
+    }
+    applyJoints(); updateRods();
+    if (flash) { const k = (now - flash.t) / 1000; const on = k < 1.6 && Math.floor(k * 4) % 2 === 0;
+      for (const m of flash.o.userData.mats || []) if (m.emissive) { m.emissive.set(on ? 0x19c3d6 : m.userData.baseEm); m.emissiveIntensity = on ? 0.6 : m.userData.baseEI; }
+      if (k >= 1.6) flash = null; }
+    for (const p of parts) {
+      const el = p.userData.lblEl; if (!el) continue;
+      const vis = showLabels && p.visible && p.userData.step === curStep || (showLabels && curStep === 11 && p.visible && explode > 0.3);
+      if (!vis) { el.style.display = "none"; continue; }
+      new THREE.Box3().setFromObject(p).getCenter(_v); _v.y += 0.02; _v.project(cam);
+      if (_v.z > 1) { el.style.display = "none"; continue; }
+      el.style.display = "block"; el.style.left = ((_v.x + 1) / 2 * innerWidth) + "px"; el.style.top = ((1 - _v.y) / 2 * innerHeight) + "px";
+    }
+  }
+  R.render(scene, cam);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

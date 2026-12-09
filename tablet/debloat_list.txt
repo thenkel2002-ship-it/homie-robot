@@ -1,0 +1,65 @@
+# Galaxy Tab E 8 (SM-T377T) debloat list, 2026-12-08.
+# Removed for user 0 only ("pm uninstall -k --user 0"): nothing is deleted from the system.
+# Bring one back:  adb shell cmd package install-existing <package>
+# Bring all back:  factory reset.
+# Kept on purpose: launcher, settings, keyboard, Chrome + WebView, Play Store + Play Services, Google voice (TTS),
+# camera, file/USB transfer, phone/telephony and Knox core (removing those can cause boot loops on Samsung).
+com.amazon.windowshop
+com.google.android.apps.docs
+com.google.android.apps.maps
+com.google.android.apps.photos
+com.google.android.gm
+com.google.android.music
+com.google.android.talk
+com.google.android.videos
+com.google.android.youtube
+com.google.android.googlequicksearchbox
+com.google.android.feedback
+com.google.android.printservice.recommendation
+com.lookout
+com.microsoft.office.excel
+com.microsoft.office.onenote
+com.microsoft.office.powerpoint
+com.microsoft.office.word
+com.microsoft.skydrive
+com.skype.raider
+flipboard.boxer.app
+com.monotype.android.font.chococooky
+com.monotype.android.font.cooljazz
+com.monotype.android.font.foundation
+com.monotype.android.font.rosemary
+com.enhance.gameservice
+com.dsi.ant.plugins.antplus
+com.dsi.ant.sample.acquirechannels
+com.dsi.ant.server
+com.dsi.ant.service.socket
+com.samsung.android.app.memo
+com.samsung.android.app.galaxyfinder
+com.samsung.android.app.smartcapture
+com.samsung.android.video
+com.samsung.android.weather
+com.samsung.android.calendar
+com.samsung.android.messaging
+com.samsung.android.fmm
+com.samsung.android.scloud
+com.samsung.android.easysetup
+com.samsung.android.allshare.service.fileshare
+com.samsung.android.allshare.service.mediashare
+com.samsung.android.beaconmanager
+com.samsung.storyservice
+com.samsung.helphub
+com.samsung.app.newtrim
+com.sec.android.app.samsungapps
+com.sec.android.widgetapp.samsungapps
+com.sec.android.app.sbrowser
+com.sec.android.app.kidshome
+com.sec.android.app.dictionary
+com.sec.android.app.popupcalculator
+com.sec.android.mimage.photoretouching
+com.sec.android.app.billing
+com.sec.android.easyMover.Agent
+com.sec.app.samsungprintservice
+com.android.dreams.basic
+com.android.dreams.phototable
+com.android.egg
+com.android.wallpaper.livepicker
